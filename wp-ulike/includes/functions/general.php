@@ -176,13 +176,23 @@ if ( ! function_exists( 'wp_ulike_is_item_viewable' ) ) {
 	 * and hidden activity must not resolve. An id with no post, comment, or
 	 * activity is not hidden content: template demos store votes on those ids.
 	 *
-	 * @param int    $item_ID   Item ID.
-	 * @param string $item_type post, comment, activity, topic, or setting slug.
+	 * @param int    $item_ID     Item ID.
+	 * @param string $item_type   post, comment, activity, topic, or setting slug.
+	 * @param bool   $honor_shown Whether a button/likers box the site already rendered
+	 *                            for this id in this request should satisfy the check.
+	 *                            Read-only listings (Top Lists, engaged-users avatars)
+	 *                            must pass false: the registry only reflects that *some*
+	 *                            id was rendered deliberately, not that *this* listing's
+	 *                            id is one the site chose to expose.
 	 * @return bool
 	 */
-	function wp_ulike_is_item_viewable( $item_ID, $item_type ) {
+	function wp_ulike_is_item_viewable( $item_ID, $item_type, $honor_shown = true ) {
 		$item_ID   = absint( $item_ID );
 		$item_type = WP_Ulike_Pulse_Registry::normalize_item_type( $item_type );
+
+		if ( $honor_shown && wp_ulike_item_shown( $item_ID, $item_type ) ) {
+			return (bool) apply_filters( 'wp_ulike_is_item_viewable', true, $item_ID, $item_type );
+		}
 
 		switch ( $item_type ) {
 			case WP_Ulike_Pulse_Registry::ITEM_COMMENT:
@@ -227,12 +237,111 @@ if ( ! function_exists( 'wp_ulike_is_item_viewable' ) ) {
 	}
 }
 
+if ( ! function_exists( 'wp_ulike_item_shown' ) ) {
+	/**
+	 * Whether this request renders a button for an item, or a visitor sent its token.
+	 *
+	 * Custom ids can match unpublished content. When the site itself placed
+	 * the button, its votes and likers stay open for the rest of the request.
+	 *
+	 * @param int    $item_ID   Item ID.
+	 * @param string $item_type Item or button type.
+	 * @param bool   $mark      Mark the item as shown.
+	 * @return bool
+	 */
+	function wp_ulike_item_shown( $item_ID, $item_type, $mark = false ) {
+		static $shown = array();
+
+		$key = WP_Ulike_Pulse_Registry::normalize_item_type( $item_type ) . ':' . absint( $item_ID );
+		if ( $mark ) {
+			$shown[ $key ] = true;
+		}
+
+		return isset( $shown[ $key ] );
+	}
+}
+
+if ( ! function_exists( 'wp_ulike_get_item_token' ) ) {
+	/**
+	 * Token a button carries for its item.
+	 *
+	 * Unlike a nonce it never expires, so cached pages keep working, and it
+	 * cannot be made without the site's salt.
+	 *
+	 * @param string $type    Button type, as sent back in requests.
+	 * @param int    $item_ID Item ID.
+	 * @return string
+	 */
+	function wp_ulike_get_item_token( $type, $item_ID ) {
+		return substr( wp_hash( 'wp_ulike_item|' . $type . '|' . absint( $item_ID ), 'nonce' ), -12, 10 );
+	}
+}
+
+if ( ! function_exists( 'wp_ulike_is_item_token_valid' ) ) {
+	/**
+	 * Whether a request carries the token of a button the site rendered.
+	 *
+	 * Older and third-party templates send a nonce, accepted while it is valid.
+	 *
+	 * @param string $token   Token or nonce from the request.
+	 * @param string $type    Button type from the request.
+	 * @param int    $item_ID Item ID.
+	 * @return bool
+	 */
+	function wp_ulike_is_item_token_valid( $token, $type, $item_ID ) {
+		$token = (string) $token;
+		if ( '' === $token || ! $item_ID ) {
+			return false;
+		}
+
+		if ( ! hash_equals( wp_ulike_get_item_token( $type, $item_ID ), $token ) && ! wp_verify_nonce( $token, $type . $item_ID ) ) {
+			return false;
+		}
+
+		return wp_ulike_item_shown( $item_ID, $type, true );
+	}
+}
+
+if ( ! function_exists( 'wp_ulike_is_public_comment' ) ) {
+	/**
+	 * Whether a comment may appear on a public list.
+	 *
+	 * Held, spam, and trashed comments stay out for every viewer, including
+	 * administrators. The parent post must be publicly viewable and must not
+	 * be password-protected. The check ignores the current user's password
+	 * cookie so a cached Top List cannot leak a protected comment.
+	 *
+	 * @param int|WP_Comment $comment Comment ID or object.
+	 * @return bool
+	 */
+	function wp_ulike_is_public_comment( $comment ) {
+		$comment = get_comment( $comment );
+		if ( ! $comment ) {
+			return false;
+		}
+
+		if ( '1' !== (string) $comment->comment_approved ) {
+			return false;
+		}
+
+		$post = get_post( $comment->comment_post_ID );
+		if ( ! $post || '' !== (string) $post->post_password ) {
+			return false;
+		}
+
+		return is_post_publicly_viewable( $post );
+	}
+}
+
 if ( ! function_exists( 'wp_ulike_is_post_viewable' ) ) {
 	/**
 	 * Whether the current visitor may read a post's content.
 	 *
 	 * No post is not a hidden post. Votes are sometimes stored on ids that
-	 * are not posts, including the public template demos.
+	 * are not posts, including the public template demos. Internal records
+	 * (revisions, menu items, auto-drafts, orders) share the same id range,
+	 * so a custom id that matches one stays usable. Unpublished content of
+	 * any post type stays hidden.
 	 *
 	 * @param int $post_ID Post ID.
 	 * @return bool
@@ -240,7 +349,7 @@ if ( ! function_exists( 'wp_ulike_is_post_viewable' ) ) {
 	function wp_ulike_is_post_viewable( $post_ID ) {
 		$post = $post_ID ? get_post( $post_ID ) : null;
 
-		if ( ! $post ) {
+		if ( ! $post || 'auto-draft' === $post->post_status ) {
 			return true;
 		}
 
@@ -252,7 +361,18 @@ if ( ! function_exists( 'wp_ulike_is_post_viewable' ) ) {
 		// types without single pages (testimonials, team members, listings).
 		$status = get_post_status( $post );
 
-		return ( $status && is_post_status_viewable( $status ) ) || current_user_can( 'read_post', $post->ID );
+		if ( ( $status && is_post_status_viewable( $status ) ) || current_user_can( 'read_post', $post->ID ) ) {
+			return true;
+		}
+
+		if ( is_post_type_viewable( $post->post_type ) ) {
+			return false;
+		}
+
+		// Internal records have no edit screen; unpublished content managed in wp-admin does.
+		$type = get_post_type_object( $post->post_type );
+
+		return ! ( ( ! $type || $type->show_ui ) && in_array( $status, array( 'draft', 'pending', 'future', 'private', 'trash' ), true ) );
 	}
 }
 
@@ -417,6 +537,8 @@ if( ! function_exists( 'wp_ulike_get_scheduled_hooks' ) ){
 			'wp_ulike_pulse_purge_meta',
 			'wp_ulike_purge_guest_cache',
 			'wp_ulike_refresh_cloudflare_ips',
+			'wp_ulike_hub_refresh_facts',
+			'wp_ulike_hub_refresh_news',
 		);
 	}
 }
@@ -640,6 +762,217 @@ if( ! function_exists( 'wp_ulike_preserve_unsubmitted_settings' ) ){
 	}
 }
 
+if ( ! function_exists( 'wp_ulike_get_profile_providers' ) ) {
+	/**
+	 * Profile plugins a user can link to, in the order %PROFILE_URL% tries them.
+	 *
+	 * `url` receives a user ID and returns a URL. It is null when the plugin is not active.
+	 *
+	 * @return array<string, array{label: string, token: string, url: callable|null}>
+	 */
+	function wp_ulike_get_profile_providers() {
+		$providers = array(
+			'bp'          => array(
+				'label' => 'BuddyPress / BuddyBoss',
+				'token' => '%BP_PROFILE_URL%',
+				'url'   => function_exists( 'bp_members_get_user_url' ) ? 'bp_members_get_user_url' : ( function_exists( 'bp_core_get_user_domain' ) ? 'bp_core_get_user_domain' : null ),
+			),
+			'peepso'      => array(
+				'label' => 'PeepSo',
+				'token' => '%PEEPSO_PROFILE_URL%',
+				'url'   => is_callable( array( 'PeepSoUser', 'get_instance' ) ) ? static function ( $user_id ) {
+					$user = PeepSoUser::get_instance( $user_id );
+					return is_object( $user ) ? $user->get_profileurl() : '';
+				} : null,
+			),
+			'um'          => array(
+				'label' => 'Ultimate Member',
+				'token' => '%UM_PROFILE_URL%',
+				'url'   => function_exists( 'um_user_profile_url' ) ? 'um_user_profile_url' : null,
+			),
+			'uwp'         => array(
+				'label' => 'UsersWP',
+				'token' => '%UWP_PROFILE_URL%',
+				'url'   => function_exists( 'uwp_build_profile_tab_url' ) ? 'uwp_build_profile_tab_url' : null,
+			),
+			'wpum'        => array(
+				'label' => 'WP User Manager',
+				'token' => '%WPUM_PROFILE_URL%',
+				'url'   => function_exists( 'wpum_get_profile_url' ) ? static function ( $user_id ) {
+					$user = get_userdata( $user_id );
+					return $user ? wpum_get_profile_url( $user ) : '';
+				} : null,
+			),
+			'profilegrid' => array(
+				'label' => 'ProfileGrid',
+				'token' => '%PROFILEGRID_PROFILE_URL%',
+				'url'   => class_exists( 'PM_request' ) ? static function ( $user_id ) {
+					$request = new PM_request();
+					return $request->pm_get_user_profile_url( $user_id );
+				} : null,
+			),
+			'wpforo'      => array(
+				'label' => 'wpForo',
+				'token' => '%WPFORO_PROFILE_URL%',
+				'url'   => function_exists( 'wpforo_member' ) ? static function ( $user_id ) {
+					return wpforo_member( $user_id, 'profile_url' );
+				} : null,
+			),
+			'bbp'         => array(
+				'label' => 'bbPress',
+				'token' => '%BBP_PROFILE_URL%',
+				'url'   => function_exists( 'bbp_get_user_profile_url' ) ? 'bbp_get_user_profile_url' : null,
+			),
+		);
+
+		$providers = (array) apply_filters( 'wp_ulike_profile_providers', $providers );
+		foreach ( $providers as $key => $provider ) {
+			$providers[ $key ] = wp_parse_args( (array) $provider, array( 'label' => $key, 'token' => '', 'url' => null ) );
+		}
+
+		return $providers;
+	}
+}
+
+if ( ! function_exists( 'wp_ulike_get_author_page_url' ) ) {
+	/**
+	 * Author archive URL, or an empty string when the user has no published posts.
+	 *
+	 * @param int   $user_id   User ID.
+	 * @param int[] $prime_ids User IDs to count in the same query once a count is needed.
+	 * @return string
+	 */
+	function wp_ulike_get_author_page_url( $user_id, $prime_ids = array() ) {
+		static $post_counts = array(), $pending = array();
+
+		$pending = array_merge( $pending, array_map( 'absint', (array) $prime_ids ) );
+		$user_id = absint( $user_id );
+		if ( ! $user_id ) {
+			return '';
+		}
+
+		if ( ! isset( $post_counts[ $user_id ] ) ) {
+			$ids          = array_diff( array_unique( array_merge( $pending, array( $user_id ) ) ), array_keys( $post_counts ), array( 0 ) );
+			$post_counts += count_many_users_posts( array_values( $ids ), 'post', true );
+			$pending      = array();
+		}
+
+		return empty( $post_counts[ $user_id ] ) ? '' : get_author_posts_url( $user_id );
+	}
+}
+
+if ( ! function_exists( 'wp_ulike_get_user_profile_url' ) ) {
+	/**
+	 * Profile URL for a user.
+	 *
+	 * `auto` uses the first active profile plugin. A provider that is not active, and
+	 * `author` or `wp`, use the author page. Empty when there is nothing to link to.
+	 *
+	 * @param int    $user_id  User ID.
+	 * @param string $provider Provider key, `auto`, or `author`.
+	 * @return string
+	 */
+	function wp_ulike_get_user_profile_url( $user_id, $provider = 'auto' ) {
+		$user_id   = absint( $user_id );
+		$providers = wp_ulike_get_profile_providers();
+		$callbacks = 'auto' === $provider ? wp_list_pluck( $providers, 'url' ) : array( isset( $providers[ $provider ]['url'] ) ? $providers[ $provider ]['url'] : null );
+		$url       = '';
+
+		foreach ( $callbacks as $callback ) {
+			if ( $user_id && is_callable( $callback ) ) {
+				$url = call_user_func( $callback, $user_id );
+				$url = is_string( $url ) ? $url : '';
+				if ( '' !== $url ) {
+					break;
+				}
+			}
+		}
+
+		if ( '' === $url ) {
+			$url = wp_ulike_get_author_page_url( $user_id );
+		}
+
+		$url = apply_filters( 'wp_ulike_user_profile_url', $url, $user_id, $provider );
+		return is_string( $url ) ? $url : '';
+	}
+}
+
+if ( ! function_exists( 'wp_ulike_get_profile_choices' ) ) {
+	/**
+	 * Author page plus each active profile plugin, for profile link selects.
+	 *
+	 * @return array<string, string>
+	 */
+	function wp_ulike_get_profile_choices() {
+		$choices = array( 'author' => __( 'Author page', 'wp-ulike' ) );
+		foreach ( wp_ulike_get_profile_providers() as $key => $provider ) {
+			if ( is_callable( $provider['url'] ) ) {
+				$choices[ $key ] = $provider['label'];
+			}
+		}
+
+		return $choices;
+	}
+}
+
+if ( ! function_exists( 'wp_ulike_replace_profile_tokens' ) ) {
+	/**
+	 * Fill the profile URL variables in one likers template row.
+	 *
+	 * @param string $template Row template.
+	 * @param int    $user_id  User ID.
+	 * @return string
+	 */
+	function wp_ulike_replace_profile_tokens( $template, $user_id ) {
+		$tokens = array(
+			'%PROFILE_URL%' => 'auto',
+			'%AUTHOR_URL%'  => 'author',
+		) + array_flip(
+			array_filter(
+				wp_list_pluck( wp_ulike_get_profile_providers(), 'token' ),
+				static function ( $token ) {
+					return is_string( $token ) && '' !== $token;
+				}
+			)
+		);
+
+		foreach ( $tokens as $token => $provider ) {
+			if ( false !== strpos( $template, $token ) ) {
+				$url      = wp_ulike_get_user_profile_url( $user_id, $provider );
+				$template = str_replace( $token, '' !== $url ? esc_url( $url ) : '#', $template );
+			}
+		}
+
+		return $template;
+	}
+}
+
+if ( ! function_exists( 'wp_ulike_get_likers_template_help' ) ) {
+	/**
+	 * Allowed variables for the likers Custom HTML Template, listing only active profile plugins.
+	 *
+	 * @return string
+	 */
+	function wp_ulike_get_likers_template_help() {
+		$tokens = array( '%USER_AVATAR%', '%USER_NAME%', '%PROFILE_URL%', '%AUTHOR_URL%' );
+		foreach ( wp_ulike_get_profile_providers() as $provider ) {
+			if ( is_callable( $provider['url'] ) && is_string( $provider['token'] ) && '' !== $provider['token'] ) {
+				$tokens[] = $provider['token'];
+			}
+		}
+		$tokens[] = '%START_WHILE%';
+		$tokens[] = '%END_WHILE%';
+
+		return sprintf(
+			/* translators: 1: list of template variables, 2: automatic profile variable, 3: author page variable. */
+			esc_html__( 'Allowed Variables: %1$s. %2$s links to the profile from your profile plugin, or to the WordPress author page when you have none. %3$s always links to the author page. People with no published posts get no author page link.', 'wp-ulike' ),
+			'<code>' . implode( '</code> , <code>', array_map( 'esc_html', $tokens ) ) . '</code>',
+			'<code>%PROFILE_URL%</code>',
+			'<code>%AUTHOR_URL%</code>'
+		);
+	}
+}
+
 if( ! function_exists( 'wp_ulike_get_likers_template' ) ){
 	/**
 	 * Get likers box template info.
@@ -688,7 +1021,7 @@ if( ! function_exists( 'wp_ulike_get_likers_template' ) ){
 			$get_users  = array_slice( $get_users, 0, $parsed_args['counter'] );
 
 			// Get likers html template
- 			$get_template   = ! empty( $parsed_args['template'] ) ?  $parsed_args['template'] : '<div class="wp-ulike-likers-list">%START_WHILE%<span class="wp-ulike-liker"><a href="#" title="%USER_NAME%">%USER_AVATAR%</a></span>%END_WHILE%</div>' ;
+ 			$get_template   = ! empty( $parsed_args['template'] ) ?  $parsed_args['template'] : '<div class="wp-ulike-likers-list">%START_WHILE%<span class="wp-ulike-liker"><a href="%PROFILE_URL%" title="%USER_NAME%">%USER_AVATAR%</a></span>%END_WHILE%</div>' ;
  			$inner_template = wp_ulike_get_template_between( $get_template, "%START_WHILE%", "%END_WHILE%" );
 
 			// CRITICAL OPTIMIZATION: Batch load all users at once to avoid N+1 queries
@@ -707,6 +1040,7 @@ if( ! function_exists( 'wp_ulike_get_likers_template' ) ){
 			foreach ( $users_data as $user_obj ) {
 				$users_cache[ $user_obj->ID ] = $user_obj;
 			}
+			wp_ulike_get_author_page_url( 0, $user_ids );
 
 			foreach ( $get_users as $user ) {
 				$user_id = absint( $user );
@@ -723,19 +1057,10 @@ if( ! function_exists( 'wp_ulike_get_likers_template' ) ){
 						$out_template 	= str_replace( "%USER_AVATAR%", $USER_AVATAR, $out_template );
 					}
 					if( strpos( $out_template, '%USER_NAME%' ) !== false) {
-						$USER_NAME 		= esc_attr( $user_info->display_name );
+						$USER_NAME 		= wp_ulike_encode_shortcode_brackets( esc_attr( $user_info->display_name ) );
 						$out_template 	= str_replace( "%USER_NAME%", $USER_NAME, $out_template );
 					}
-					if( strpos( $out_template, '%UM_PROFILE_URL%' ) !== false && function_exists('um_fetch_user') ) {
-						global $ultimatemember;
-						um_fetch_user( $user_info->ID );
-						$UM_PROFILE_URL = um_user_profile_url();
-						$out_template 	= str_replace( "%UM_PROFILE_URL%", $UM_PROFILE_URL, $out_template );
-					}
-					if( strpos( $out_template, '%BP_PROFILE_URL%' ) !== false && function_exists('bp_members_get_user_url') ) {
-						$BP_PROFILE_URL = bp_members_get_user_url( $user_info->ID );
-						$out_template 	= str_replace( "%BP_PROFILE_URL%", $BP_PROFILE_URL, $out_template );
-					}
+					$out_template = wp_ulike_replace_profile_tokens( $out_template, $user_info->ID );
 					$users_list .= $out_template;
 				endif;
 			}
@@ -996,17 +1321,18 @@ if( ! function_exists('wp_ulike_acquire_lock') ){
 	 */
     function wp_ulike_acquire_lock( $item_type, $item_id ) {
         $lock_file = wp_ulike_lock_file( $item_type, $item_id );
-        $fp = fopen( $lock_file, 'w+' );
+        // flock() needs a native handle; WP_Filesystem has no locking API.
+        $fp = fopen( $lock_file, 'w+' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
 
         if ( ! $fp || ! flock( $fp, LOCK_EX | LOCK_NB ) ) {
-            if ($fp) {
-                fclose($fp);
+            if ( $fp ) {
+                fclose( $fp ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
             }
             return false;
         }
 
         ftruncate( $fp, 0 );
-        fwrite( $fp, microtime( true ) );
+        fwrite( $fp, microtime( true ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
 
         return $fp;
     }
@@ -1025,17 +1351,11 @@ if( ! function_exists('wp_ulike_release_lock') ){
         if ( is_resource( $fp ) ) {
             fflush( $fp );
             flock( $fp, LOCK_UN );
-            fclose( $fp );
+            fclose( $fp ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 
             $lock_file = wp_ulike_lock_file( $item_type, $item_id );
 
-            // Use WordPress core function for file deletion (available since WP 4.2.0)
-            if ( function_exists( 'wp_delete_file' ) ) {
-                wp_delete_file( $lock_file );
-            } elseif ( file_exists( $lock_file ) ) {
-                // Fallback for older WordPress versions (though plugin requires 6.0+)
-                @unlink( $lock_file );
-            }
+            wp_delete_file( $lock_file );
 
             return true;
         }
@@ -1237,22 +1557,42 @@ if( ! function_exists('wp_ulike_put_contents') ){
 			return false;
 		}
 
-		/**
-		 * Initialize the WP_Filesystem
-		 */
-		global $wp_filesystem;
-		if ( empty( $wp_filesystem ) ) {
-			require_once ( ABSPATH.'/wp-admin/includes/file.php' );
-			WP_Filesystem();
+		$file_dir = dirname( $file_location );
+
+		// The destination is often inside uploads while WP_CONTENT_DIR itself is
+		// not writable. Test the destination directory so WordPress can choose
+		// the direct method instead of falling back to FTP for the whole site.
+		if ( ! wp_mkdir_p( $file_dir ) ) {
+			return false;
 		}
 
-		// Write the content, if possible
-		if ( wp_mkdir_p( dirname( $file_location ) ) && ! $wp_filesystem->put_contents( $file_location, $content, $chmode ) ) {
-			// If writing the content in the file was not successful
-			return false;
-		} else {
-			return true;
+		/**
+		 * Initialize the WP_Filesystem.
+		 *
+		 * WP_Filesystem() returns false when it cannot connect, but still leaves
+		 * an unconnected object in $wp_filesystem. Do not call put_contents() on
+		 * that object: FTP methods would receive an invalid connection.
+		 */
+		global $wp_filesystem;
+
+		$filesystem_ready = $wp_filesystem instanceof WP_Filesystem_Base
+			&& method_exists( $wp_filesystem, 'put_contents' )
+			&& ! ( is_wp_error( $wp_filesystem->errors ) && $wp_filesystem->errors->has_errors() );
+
+		if ( ! $filesystem_ready ) {
+			require_once ( ABSPATH.'/wp-admin/includes/file.php' );
+			if ( ! WP_Filesystem( false, $file_dir, true ) ) {
+				return false;
+			}
 		}
+
+		if ( ! $wp_filesystem instanceof WP_Filesystem_Base || ! method_exists( $wp_filesystem, 'put_contents' ) ) {
+			return false;
+		}
+
+		// Write the content, if possible. An empty string truncates an existing
+		// file, so removed custom CSS cannot linger in custom.css.
+		return (bool) $wp_filesystem->put_contents( $file_location, $content, $chmode );
 
 	}
 }

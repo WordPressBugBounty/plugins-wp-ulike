@@ -6,7 +6,7 @@ Tags: like button, like, voting, engagement, popular posts
 Requires PHP: 7.3.0
 Requires at least: 6.0
 Tested up to: 7.1
-Stable tag: 5.2.6.1
+Stable tag: 5.2.7
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 
@@ -125,6 +125,12 @@ No. The like button loads minimal code on your pages, and vote responses are lig
 = Is WP ULike secure? =
 We follow WordPress security practices: nonces, hardened AJAX, optional IP anonymization. Found a security issue? Please report it privately through [wpulike.com/support](https://wpulike.com/support/?utm_source=wp-repo&utm_medium=link&utm_campaign=readme) rather than the public forum.
 
+= All guest votes come from the same IP address. How do I fix it? =
+Your site is behind a reverse proxy or CDN (such as nginx, Varnish, a load balancer, Sucuri, Fastly, or CloudFront) that does not pass the visitor address to WordPress. Cloudflare works out of the box, and WP ULike shows a notice on its admin pages when it spots a proxy or CDN that forwards visitor addresses. For other proxies, add their address to `wp-config.php`, for example `define( 'WP_ULIKE_TRUSTED_PROXIES', '10.0.0.5' );`. Separate several addresses or ranges with commas, like `'10.0.0.0/8,127.0.0.1'`. Entries that are not a valid address or range (up to /32 for IPv4 and /128 for IPv6) are ignored, and WP ULike lists them in a notice.
+
+= Why can't I edit my PHP snippets? =
+Editing PHP snippets requires an account that can post unfiltered HTML and edit plugin files. They also follow your site's rule for editing plugin files, so they are read-only when `DISALLOW_FILE_EDIT` or `DISALLOW_FILE_MODS` is set. Saved snippets keep running either way. To edit them on a site with that rule set, add `define( 'WP_ULIKE_ALLOW_PHP_SNIPPETS', true );` to `wp-config.php` (an account also needs to manage options). PHP snippets are unavailable on multisite, on every subsite.
+
 = Can I use WP ULike on a multisite setup? =
 Yes. Each site gets its own settings and stats.
 
@@ -169,13 +175,27 @@ No. Pro installs beside the free plugin and reads the same data. Your existing v
 
 == External services ==
 
-WP ULike works fully offline and stores all votes in your own database. It contacts two external services, each only when you choose to:
+WP ULike stores all votes in your own database and keeps working without an internet connection. It contacts these external services:
+
+**Plugin news (wpulike.com).** WP ULike shows short messages from its team, such as release notes, tips, and offers. Your site downloads them from wpulike.com about twice a day and caches them. Opening the Statistics screen also loads them in your browser. The request sends no data about your site, its content, or its visitors; the server sees only the request itself (your site's IP address and the WP ULike version). Messages show only to administrators, and only in the dashboard. To stop the background download, turn off "WP ULike News in the Hub" or "Hide Plugin Admin Notices" in WP ULike > Settings. [Terms of service](https://wpulike.com/terms/) | [Privacy policy](https://wpulike.com/privacy-policy/)
 
 **Deactivation feedback (wpulike.com).** Deactivating shows an optional survey. Only if you click "Submit & deactivate" does it send your reason and note, site URL, WP ULike, WordPress and PHP versions, and days active, used only to improve the plugin. [Terms of service](https://wpulike.com/terms/) | [Privacy policy](https://wpulike.com/privacy-policy/)
 
 **Support chat (HelpWich).** WP ULike's admin pages show a chat button. Nothing loads until you click it; after that, the HelpWich chat widget loads on WP ULike admin pages for your account and receives only what you type or send in the chat. It never loads on the front end or for visitors. [Terms of service](https://helpwich.com/terms) | [Privacy policy](https://helpwich.com/privacy)
 
 == Changelog ==
+
+= 5.2.7 =
+* Security: Hardened public lists, voting, and guest address detection. Thanks to Patchstack for the responsible report.
+* Added: Likers box avatars link to each person's profile, using BuddyPress, BuddyBoss, PeepSo, Ultimate Member and other profile plugins, or the author page. Use the new `%PROFILE_URL%` variable in your own templates.
+* Added: The Top List block and the users widget can link to the same profile plugins.
+* Added: Occasional WP ULike news in the Hub for administrators. You can turn it off in Settings.
+* Added: An Outline color for the Wrapper and Counter in the customizer.
+* Improved: ULike Hub opens instantly, even on large sites, with a fresh look and smarter tips. The review request now lives there.
+* Changed: PHP snippets can be edited only by accounts that can edit plugin files. Saved snippets keep running.
+* Changed: If your site is behind a CDN or proxy other than Cloudflare, add it to `WP_ULIKE_TRUSTED_PROXIES` so each guest keeps their own vote. See the FAQ.
+* Fixed: Counts, charts and log dates follow your site's time zone.
+* Fixed: The likers popover arrow follows the customizer colors.
 
 = 5.2.6.1 =
 * Fixed: Likers lists show again on buttons that use custom IDs, such as `[wp_ulike id="…"]` on items that are not posts. Hidden content (drafts, private and password-protected posts, unapproved comments, hidden activity, and private forums) stays hidden.
@@ -320,11 +340,14 @@ WP ULike works fully offline and stores all votes in your own database. It conta
 * Fixed: Stability fixes across the 5.0 release.
 
 == Upgrade Notice ==
+= 5.2.7 =
+Security update. Please update now, then purge your page cache if you use a full-page cache plugin. If guest votes behave differently afterwards, see the FAQ.
+
 = 5.2.6 =
 On block themes, post lists with Home or Archives turned on now show like buttons even without an excerpt. Purge your page cache after updating if you use a full-page cache plugin.
 
 = 5.2.1 =
-A new faster like-storage engine (Pulse) is included. Existing sites keep working as before. Your counts, buttons, and stats do not change. When ready, open **WP ULike → Storage Upgrade** to move old records to Pulse in the background. Purge your site cache after updating if you use a full-page cache plugin.
+Includes Pulse, a faster like-storage engine. Counts, buttons, and stats stay the same. When ready, open **WP ULike → Storage Upgrade** to move old records in the background. Purge your page cache after updating.
 
 = 5.1.1 =
 New Statistics dashboard with Overview, engagement reports, when-to-publish insights, and vote logs. Your votes and settings stay as they are. Purge your site cache after updating if you use a full-page cache plugin.
