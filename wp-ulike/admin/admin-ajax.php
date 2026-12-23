@@ -176,7 +176,7 @@ function wp_ulike_delete_history_api(){
 		wp_send_json_error( __( 'Error: You do not have permission to do that.', 'wp-ulike' ) );
 	}
 
-	$item_id = isset( $_GET['id'] ) ? absint( $_GET['id'] ) : 0;
+	$item_id = isset( $_GET['id'] ) ? (int) $_GET['id'] : 0; // Negative for a row of the older vote tables.
 	$type    = isset( $_GET['type'] ) ? sanitize_text_field( wp_unslash( $_GET['type'] ) ) : '';
 
 	if( empty( $item_id ) || empty( $type ) ){
